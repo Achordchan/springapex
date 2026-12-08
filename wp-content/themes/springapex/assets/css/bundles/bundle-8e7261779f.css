@@ -9665,8 +9665,12 @@ a.sa-news-pagination__page:hover {
 
 /* 目录列表全页只有一份，news-toc.js 按宽度把它放进侧栏或折叠框；没有列表的那个隐藏，
    没有脚本时窄屏在侧栏看到目录，不会出现空的折叠框。 */
-.sa-news-toc:not(:has(.sa-news-toc__list)),
 .sa-news-toc[hidden] {
+  display: none;
+}
+
+/* 单独一条：不支持 :has() 的浏览器会丢掉它所在的整条规则，上面的 [hidden] 不能跟着丢 */
+.sa-news-toc:not(:has(.sa-news-toc__list)) {
   display: none;
 }
 
