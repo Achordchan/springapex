@@ -22,7 +22,9 @@
       toc.hidden = holder !== toc;
       fold.hidden = holder !== fold;
     };
+    // Safari 13 及更早只有 addListener。
     if (narrow.addEventListener) narrow.addEventListener('change', place);
+    else if (narrow.addListener) narrow.addListener(place);
     place();
   }
 
