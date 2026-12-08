@@ -114,10 +114,11 @@ $author = is_array($news_item['author'] ?? null) ? $news_item['author'] : null;
           <?php endforeach; ?>
         <?php else : ?>
           <?php if ($toc_items) : ?>
-            <?php // Below 1180px the aside drops under the article, so the contents open here instead. ?>
-            <details class="sa-news-toc sa-news-toc--inline">
+            <?php // Below 1180px the aside drops under the article, so the contents open here instead. The list itself is written
+            // once, in the aside; news-toc.js moves that same list in here, so the page never carries two copies of it (a reader
+            // of the page's text would see it twice). ?>
+            <details class="sa-news-toc sa-news-toc--inline" data-news-toc-fold>
               <summary><?php esc_html_e('In this article', 'springapex'); ?></summary>
-              <?php echo springapex_news_toc_list_html($toc_items); ?>
             </details>
           <?php endif; ?>
           <?php echo $body_html; ?>

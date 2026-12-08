@@ -10,6 +10,22 @@
   const toc = document.querySelector('[data-news-toc]');
   if (!toc) return;
 
+  // 目录列表全页只写一份（侧栏）。1180px 及以下侧栏落到正文下方，把同一份列表移进正文开头的折叠框，
+  // 变宽再移回侧栏；空的那个隐藏。
+  const fold = document.querySelector('[data-news-toc-fold]');
+  const tocList = toc.querySelector('.sa-news-toc__list');
+  if (fold && tocList) {
+    const narrow = window.matchMedia('(max-width: 1180px)');
+    const place = () => {
+      const holder = narrow.matches ? fold : toc;
+      if (tocList.parentElement !== holder) holder.append(tocList);
+      toc.hidden = holder !== toc;
+      fold.hidden = holder !== fold;
+    };
+    if (narrow.addEventListener) narrow.addEventListener('change', place);
+    place();
+  }
+
   // 目录项和正文标题一一配对，找不到标题的项直接跳过，序号不会错位。
   const links = [];
   const headings = [];
@@ -27,7 +43,7 @@
   });
   if (!headings.length) return;
 
-  const list = toc.querySelector('.sa-news-toc__list');
+  const list = tocList;
   let current = null;
 
   const setCurrent = (index) => {
