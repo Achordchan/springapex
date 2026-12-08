@@ -29,7 +29,8 @@
   // 目录项和正文标题一一配对，找不到标题的项直接跳过，序号不会错位。
   const links = [];
   const headings = [];
-  toc.querySelectorAll('a[href^="#"]').forEach((link) => {
+  // 从列表本身取链接：窄屏打开时列表已经移进折叠框，不在侧栏里了。
+  (tocList || toc).querySelectorAll('a[href^="#"]').forEach((link) => {
     let heading = null;
     try {
       heading = document.getElementById(decodeURIComponent(link.getAttribute('href').slice(1)));
