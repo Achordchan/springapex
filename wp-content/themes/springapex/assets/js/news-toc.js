@@ -10,10 +10,29 @@
   const toc = document.querySelector('[data-news-toc]');
   if (!toc) return;
 
+  // 目录列表全页只写一份（侧栏）。1180px 及以下侧栏落到正文下方，把同一份列表移进正文开头的折叠框，
+  // 变宽再移回侧栏；空的那个隐藏。
+  const fold = document.querySelector('[data-news-toc-fold]');
+  const tocList = toc.querySelector('.sa-news-toc__list');
+  if (fold && tocList) {
+    const narrow = window.matchMedia('(max-width: 1180px)');
+    const place = () => {
+      const holder = narrow.matches ? fold : toc;
+      if (tocList.parentElement !== holder) holder.append(tocList);
+      toc.hidden = holder !== toc;
+      fold.hidden = holder !== fold;
+    };
+    // Safari 13 及更早只有 addListener。
+    if (narrow.addEventListener) narrow.addEventListener('change', place);
+    else if (narrow.addListener) narrow.addListener(place);
+    place();
+  }
+
   // 目录项和正文标题一一配对，找不到标题的项直接跳过，序号不会错位。
   const links = [];
   const headings = [];
-  toc.querySelectorAll('a[href^="#"]').forEach((link) => {
+  // 从列表本身取链接：窄屏打开时列表已经移进折叠框，不在侧栏里了。
+  (tocList || toc).querySelectorAll('a[href^="#"]').forEach((link) => {
     let heading = null;
     try {
       heading = document.getElementById(decodeURIComponent(link.getAttribute('href').slice(1)));
@@ -27,7 +46,7 @@
   });
   if (!headings.length) return;
 
-  const list = toc.querySelector('.sa-news-toc__list');
+  const list = tocList;
   let current = null;
 
   const setCurrent = (index) => {

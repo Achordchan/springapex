@@ -9627,7 +9627,8 @@ a.sa-news-pagination__page:hover {
   background: var(--sa-bg-inset);
 }
 
-.sa-news-toc .sa-news-toc__list a[aria-current="true"] {
+/* 当前章节只在侧栏目录里标出；窄屏折叠框里的同一份列表照旧不标 */
+.sa-news-toc--aside .sa-news-toc__list a[aria-current="true"] {
   border-left-color: var(--sa-accent);
   color: var(--sa-primary);
   font-weight: 600;
@@ -9662,6 +9663,17 @@ a.sa-news-pagination__page:hover {
   padding: 0 8px 12px;
 }
 
+/* 目录列表全页只有一份，news-toc.js 按宽度把它放进侧栏或折叠框；没有列表的那个隐藏，
+   没有脚本时窄屏在侧栏看到目录，不会出现空的折叠框。 */
+.sa-news-toc[hidden] {
+  display: none;
+}
+
+/* 单独一条：不支持 :has() 的浏览器会丢掉它所在的整条规则，上面的 [hidden] 不能跟着丢 */
+.sa-news-toc:not(:has(.sa-news-toc__list)) {
+  display: none;
+}
+
 /* ---- Responsive ---- */
 
 @media (max-width: 1180px) {
@@ -9677,10 +9689,6 @@ a.sa-news-pagination__page:hover {
 
   .sa-news-single-aside__sticky {
     position: static;
-  }
-
-  .sa-news-toc--aside {
-    display: none;
   }
 
   .sa-news-toc--inline {
