@@ -136,7 +136,7 @@ function springapex_indexnow_upsert(string $name, string $value): void
  */
 const SPRINGAPEX_INDEXNOW_PAGE_SIZE = 200;
 
-/** @return array<int, WP_Post> 这一篇的全部子孙页面（分层文章类型才有，草稿等也算在内以便往下找），逐层分页查，每次最多 200 条。 */
+/** @return array<int, WP_Post> 这一篇的全部子孙页面（分层文章类型才有，草稿、回收站里的也算在内以便往下找），逐层分页查，每次最多 200 条。 */
 function springapex_indexnow_descendants(WP_Post $post): array
 {
     if (!is_post_type_hierarchical($post->post_type)) {
@@ -150,7 +150,8 @@ function springapex_indexnow_descendants(WP_Post $post): array
             for ($page = 1; ; $page++) {
                 $children = get_posts([
                     'post_type' => $post->post_type,
-                    'post_status' => 'any',
+                    // 'any' 不含回收站：回收站里的中间页面下面可能还有已发布的页面，也要往下找。
+                    'post_status' => ['publish', 'future', 'draft', 'pending', 'private', 'trash'],
                     'post_parent__in' => $chunk,
                     'posts_per_page' => SPRINGAPEX_INDEXNOW_PAGE_SIZE,
                     'paged' => $page,

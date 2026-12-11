@@ -46,7 +46,7 @@ function get_post(int $id): ?WP_Post { return $GLOBALS['posts'][$id] ?? null; }
 function is_post_type_hierarchical(string $type): bool { return $type === 'page'; }
 function get_posts(array $args): array
 {
-    $all = array_values(array_filter($GLOBALS['posts'], static fn(WP_Post $p): bool => $p->post_type === $args['post_type'] && ($args['post_status'] === 'any' ? $p->post_status !== 'trash' : $p->post_status === $args['post_status']) && in_array($p->post_parent, $args['post_parent__in'], true)));
+    $all = array_values(array_filter($GLOBALS['posts'], static fn(WP_Post $p): bool => $p->post_type === $args['post_type'] && in_array($p->post_status, (array) $args['post_status'], true) && in_array($p->post_parent, $args['post_parent__in'], true)));
     return array_slice($all, ($args['paged'] - 1) * $args['posts_per_page'], $args['posts_per_page']);
 }
 function get_post_type_archive_link(string $type): string|false { return $type === 'page' ? false : 'https://www.norenspring.com/' . $type . '/'; }
@@ -267,6 +267,13 @@ unset($GLOBALS['posts'][32]);
 $GLOBALS['posts'][33]->post_parent = 0;
 springapex_indexnow_settle();
 springapex_test_assert($queue() === ['https://www.norenspring.com/parent/', 'https://www.norenspring.com/parent/kid/', 'https://www.norenspring.com/kid/'], 'deleted parent: ' . json_encode($queue()));
+// 回收站里的中间页面下面的已发布页面：祖父页面改别名时也报。
+$reset();
+$add(50, 'page', 'top');
+$add(51, 'page', 'mid', 50)->post_status = 'trash';
+$add(52, 'page', 'leaf', 51);
+$save([50], static function (): void { $GLOBALS['posts'][50]->post_name = 'summit'; });
+springapex_test_assert(in_array('https://www.norenspring.com/top/mid/leaf/', $queue(), true) && in_array('https://www.norenspring.com/summit/mid/leaf/', $queue(), true), 'under trashed page: ' . json_encode($queue()));
 $GLOBALS['posts'] = [];
 // 子孙页面超过一页（200 条）也全部报：父页面下 450 个子页面改别名，450 × 新旧 + 父页面新旧。
 $reset();
