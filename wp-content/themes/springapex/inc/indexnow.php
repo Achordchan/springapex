@@ -134,9 +134,9 @@ function springapex_indexnow_upsert(string $name, string $value): void
  * - 它之前公开、现在不公开（下线、回收站、加密码、删除）或网址变了（改别名、上级、%category% 的分类）：报旧网址。
  * - 子孙页面各看各的（父页面带密码不影响子页面）：网址变了新旧都报，不再公开的报旧网址。
  */
-const SPRINGAPEX_INDEXNOW_MAX_DESCENDANTS = 500;
+const SPRINGAPEX_INDEXNOW_PAGE_SIZE = 200;
 
-/** @return array<int, WP_Post> 这一篇的子孙页面（分层文章类型才有，草稿等也算在内以便往下找），最多 500 个。 */
+/** @return array<int, WP_Post> 这一篇的全部子孙页面（分层文章类型才有，草稿等也算在内以便往下找），逐层分页查，每次最多 200 条。 */
 function springapex_indexnow_descendants(WP_Post $post): array
 {
     if (!is_post_type_hierarchical($post->post_type)) {
@@ -144,25 +144,35 @@ function springapex_indexnow_descendants(WP_Post $post): array
     }
     $found = [];
     $parents = [$post->ID];
-    while ($parents && count($found) < SPRINGAPEX_INDEXNOW_MAX_DESCENDANTS) {
-        $children = get_posts([
-            'post_type' => $post->post_type,
-            'post_status' => 'any',
-            'post_parent__in' => $parents,
-            'numberposts' => SPRINGAPEX_INDEXNOW_MAX_DESCENDANTS,
-            'orderby' => 'ID',
-            'order' => 'ASC',
-            'suppress_filters' => true,
-        ]);
-        $parents = [];
-        foreach ($children as $child) {
-            if ($child instanceof WP_Post && $child->ID !== $post->ID && !isset($found[$child->ID])) {
-                $found[$child->ID] = $child;
-                $parents[] = $child->ID;
+    while ($parents) {
+        $next = [];
+        foreach (array_chunk($parents, SPRINGAPEX_INDEXNOW_PAGE_SIZE) as $chunk) {
+            for ($page = 1; ; $page++) {
+                $children = get_posts([
+                    'post_type' => $post->post_type,
+                    'post_status' => 'any',
+                    'post_parent__in' => $chunk,
+                    'posts_per_page' => SPRINGAPEX_INDEXNOW_PAGE_SIZE,
+                    'paged' => $page,
+                    'orderby' => 'ID',
+                    'order' => 'ASC',
+                    'no_found_rows' => true,
+                    'suppress_filters' => true,
+                ]);
+                foreach ($children as $child) {
+                    if ($child instanceof WP_Post && $child->ID !== $post->ID && !isset($found[$child->ID])) {
+                        $found[$child->ID] = $child;
+                        $next[] = $child->ID;
+                    }
+                }
+                if (count($children) < SPRINGAPEX_INDEXNOW_PAGE_SIZE) {
+                    break;
+                }
             }
         }
+        $parents = $next;
     }
-    return array_slice($found, 0, SPRINGAPEX_INDEXNOW_MAX_DESCENDANTS, true);
+    return $found;
 }
 
 /**

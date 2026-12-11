@@ -46,7 +46,8 @@ function get_post(int $id): ?WP_Post { return $GLOBALS['posts'][$id] ?? null; }
 function is_post_type_hierarchical(string $type): bool { return $type === 'page'; }
 function get_posts(array $args): array
 {
-    return array_values(array_filter($GLOBALS['posts'], static fn(WP_Post $p): bool => $p->post_type === $args['post_type'] && ($args['post_status'] === 'any' ? $p->post_status !== 'trash' : $p->post_status === $args['post_status']) && in_array($p->post_parent, $args['post_parent__in'], true)));
+    $all = array_values(array_filter($GLOBALS['posts'], static fn(WP_Post $p): bool => $p->post_type === $args['post_type'] && ($args['post_status'] === 'any' ? $p->post_status !== 'trash' : $p->post_status === $args['post_status']) && in_array($p->post_parent, $args['post_parent__in'], true)));
+    return array_slice($all, ($args['paged'] - 1) * $args['posts_per_page'], $args['posts_per_page']);
 }
 function get_post_type_archive_link(string $type): string|false { return $type === 'page' ? false : 'https://www.norenspring.com/' . $type . '/'; }
 function wp_next_scheduled(string $hook): int|false { return $GLOBALS['scheduled'][$hook] ?? false; }
@@ -113,7 +114,7 @@ function springapex_test_assert(bool $condition, string $message): void
         throw new RuntimeException($message);
     }
 }
-$queue = static fn(): array => array_values(array_map(static fn(string $v): string => explode('|', $v, 2)[0], springapex_indexnow_queued(100)));
+$queue = static fn(): array => array_values(array_map(static fn(string $v): string => explode('|', $v, 2)[0], springapex_indexnow_queued(2000)));
 $reset = static function (): void {
     foreach (array_keys($GLOBALS['o']) as $name) if (str_starts_with($name, SPRINGAPEX_INDEXNOW_QUEUE_PREFIX)) unset($GLOBALS['o'][$name]);
     $GLOBALS['scheduled'] = [];
@@ -266,6 +267,13 @@ unset($GLOBALS['posts'][32]);
 $GLOBALS['posts'][33]->post_parent = 0;
 springapex_indexnow_settle();
 springapex_test_assert($queue() === ['https://www.norenspring.com/parent/', 'https://www.norenspring.com/parent/kid/', 'https://www.norenspring.com/kid/'], 'deleted parent: ' . json_encode($queue()));
+$GLOBALS['posts'] = [];
+// 子孙页面超过一页（200 条）也全部报：父页面下 450 个子页面改别名，450 × 新旧 + 父页面新旧。
+$reset();
+$add(1000, 'page', 'big');
+for ($i = 1; $i <= 450; $i++) $add(1000 + $i, 'page', 'c' . $i, 1000);
+$save([1000], static function (): void { $GLOBALS['posts'][1000]->post_name = 'bigger'; });
+springapex_test_assert(count($queue()) === 902 && in_array('https://www.norenspring.com/bigger/c450/', $queue(), true), 'paged descendants: ' . count($queue()));
 $GLOBALS['posts'] = [];
 $reset();
 $add(40, 'spring_news', 'x')->post_status = 'draft';
