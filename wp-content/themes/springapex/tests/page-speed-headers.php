@@ -93,7 +93,7 @@ $check(substr_count($delayed, 'googletagmanager.com/gtm.js') === 1, 'exactly one
 $GLOBALS['springapex_test_options'][SPRINGAPEX_TRACKING_OPTION] = ['gtm_delay' => false];
 $check($render_head() === $immediate, 'unticking the delay restores the official snippet');
 
-$GLOBALS['springapex_test_options'][SPRINGAPEX_TRACKING_OPTION] = ['gtm_id' => ''];
+$GLOBALS['springapex_test_options'][SPRINGAPEX_TRACKING_OPTION] = ['gtm_id' => '', 'clarity_id' => ''];
 $check($render_head() === '', 'empty container id outputs nothing');
 
 if ($failures !== []) {

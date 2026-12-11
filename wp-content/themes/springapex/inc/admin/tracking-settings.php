@@ -102,6 +102,20 @@ function springapex_sanitize_tracking_settings(mixed $input): array
         }
     }
 
+    if (array_key_exists('clarity_id', $input)) {
+        $project_id = strtolower(trim((string) $input['clarity_id']));
+        if ($project_id === '' || preg_match('/^[a-z0-9]{6,20}$/', $project_id) === 1) {
+            $result['clarity_id'] = $project_id;
+        } else {
+            add_settings_error(
+                SPRINGAPEX_TRACKING_OPTION,
+                'springapex_tracking_clarity_id',
+                'Clarity 项目 ID 格式不对，应当是 6～20 位小写字母和数字（Clarity 后台「设置 → 概述」里的项目 ID）。项目 ID 未改动，同页其它修改已保存。',
+                'error'
+            );
+        }
+    }
+
     // 复选框不勾选时浏览器不提交该字段，表单里另有同名 hidden 0 兜底；
     // 只有字段确实出现在提交里才改，绕过表单的局部提交不会顺手把它关掉。
     if (array_key_exists('gtm_delay', $input)) {
@@ -134,6 +148,9 @@ function springapex_render_tracking_settings_page(): void
         : SPRINGAPEX_TRACKING_DEFAULT_GTM_ID;
     $slots = is_array($settings['slots'] ?? null) ? $settings['slots'] : [];
     $gtm_delay = springapex_gtm_delay_enabled();
+    $clarity_id = array_key_exists('clarity_id', $settings)
+        ? (string) $settings['clarity_id']
+        : SPRINGAPEX_TRACKING_DEFAULT_CLARITY_ID;
     // 页面允许只读查看（排查配置时有用），写入才要求 unfiltered_html。
     $can_edit = current_user_can('unfiltered_html');
     $environment = wp_get_environment_type();
@@ -215,6 +232,33 @@ function springapex_render_tracking_settings_page(): void
           </div>
         </details>
 
+        <details class="sa-card" data-sa-card<?php echo $clarity_id !== '' ? ' open' : ''; ?>>
+          <summary class="sa-card__head">
+            <h2 class="sa-card__title">
+              <span class="sa-card__num" aria-hidden="true">2</span>
+              <span class="sa-card__name">Microsoft Clarity（热力图与访客录屏）</span>
+              <span class="sa-card__meta"><?php echo $clarity_id === '' ? '未启用' : esc_html($clarity_id); ?></span>
+            </h2>
+          </summary>
+          <div class="sa-card__body">
+            <p class="sa-card__desc">填项目 ID 即可，官方代码由主题自动放进页面头部，不要再往下面的代码框里粘一遍（会重复计数）。</p>
+            <label>
+              <strong>项目 ID</strong><br>
+              <input
+                type="text"
+                name="<?php echo esc_attr(SPRINGAPEX_TRACKING_OPTION); ?>[clarity_id]"
+                value="<?php echo esc_attr($clarity_id); ?>"
+                class="regular-text code"
+                placeholder="例如 abcd1234ef"
+                spellcheck="false"
+                autocomplete="off"
+                <?php echo $can_edit ? '' : 'readonly'; ?>
+              >
+            </label>
+            <p class="description">在 Clarity 后台「设置 → 概述」里可以看到。<strong>留空表示不加载 Clarity。</strong></p>
+          </div>
+        </details>
+
         <?php foreach (springapex_tracking_slots() as $slot => $definition): ?>
           <?php
           $index++;
@@ -224,7 +268,7 @@ function springapex_render_tracking_settings_page(): void
           <details class="sa-card" data-sa-card<?php echo $value !== '' ? ' open' : ''; ?>>
             <summary class="sa-card__head">
               <h2 class="sa-card__title">
-                <span class="sa-card__num" aria-hidden="true"><?php echo (int) ($index + 1); ?></span>
+                <span class="sa-card__num" aria-hidden="true"><?php echo (int) ($index + 2); ?></span>
                 <span class="sa-card__name"><?php echo esc_html((string) $definition['label']); ?></span>
                 <span class="sa-card__meta"><?php echo $value === '' ? '空' : '已填 ' . number_format(strlen($value)) . ' 字符'; ?></span>
               </h2>

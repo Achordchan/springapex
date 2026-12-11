@@ -40,6 +40,9 @@ jobs:
       - name: Test edge cache headers and delayed GTM
         run: php wp-content/themes/springapex/tests/page-speed-headers.php
 
+      - name: Test Microsoft Clarity output
+        run: php wp-content/themes/springapex/tests/clarity.php
+
       - name: Verify download center PDF associations and rendering
         run: php wp-content/themes/springapex/tests/download-center.php
 
