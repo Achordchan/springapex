@@ -95,11 +95,36 @@ function springapex_indexnow_queue(array $urls): void
     }
     foreach (array_unique($urls) as $url) {
         // 版本每次都不同，所以同一网址再改一次一定会写库，发送那边据此知道它在发送途中又变过。
-        update_option(SPRINGAPEX_INDEXNOW_QUEUE_PREFIX . md5($url), $url . '|' . uniqid('', true), false);
+        springapex_indexnow_upsert(SPRINGAPEX_INDEXNOW_QUEUE_PREFIX . md5($url), $url . '|' . uniqid('', true));
     }
     if (!wp_next_scheduled(SPRINGAPEX_INDEXNOW_HOOK)) {
         wp_schedule_single_event(time() + 60, SPRINGAPEX_INDEXNOW_HOOK);
     }
+}
+
+/**
+ * 队列行的原子写入：一条 INSERT … ON DUPLICATE KEY UPDATE，行在就改、不在就建。update_option() 先读再 UPDATE，
+ * 中间要是发送那边刚好把这行删了，UPDATE 改到 0 行，这次改动就丢了。
+ */
+function springapex_indexnow_upsert(string $name, string $value): void
+{
+    global $wpdb;
+    if (!is_object($wpdb)) {
+        return;
+    }
+    $autoload = function_exists('wp_determine_option_autoload_value')
+        ? wp_determine_option_autoload_value($name, $value, $value, false)
+        : 'no';
+    $wpdb->query($wpdb->prepare(
+        "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, %s)"
+        . ' ON DUPLICATE KEY UPDATE option_value = VALUES(option_value)',
+        $name,
+        $value,
+        $autoload
+    ));
+    wp_cache_delete($name, 'options');
+    wp_cache_delete('notoptions', 'options');
+    wp_cache_delete('alloptions', 'options');
 }
 
 /** 新发布或改动：这一篇的网址；第一次发布时连带它的列表页（/news/ 等）和首页。 */

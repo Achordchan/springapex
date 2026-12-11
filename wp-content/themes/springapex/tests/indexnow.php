@@ -24,6 +24,7 @@ function add_option(string $name, mixed $value, string $deprecated = '', bool $a
     return true;
 }
 function update_option(string $name, mixed $value, bool $autoload = true): bool { $GLOBALS['o'][$name] = $value; return true; }
+function wp_cache_delete(string $key, string $group = ''): bool { return true; }
 function home_url(string $path = ''): string { return $GLOBALS['home'] . $path; }
 function wp_parse_url(string $url, int $component = -1): mixed { return parse_url($url, $component); }
 function is_post_type_viewable(string $type): bool { return $type !== 'spring_inquiry'; }
@@ -53,6 +54,12 @@ final class FakeWpdb
     public string $options = 'wp_options';
     public function esc_like(string $text): string { return addcslashes($text, '_%\\'); }
     public function prepare(string $sql, mixed ...$args): array { return $args; }
+    public function query(array $args): int
+    {
+        // INSERT … ON DUPLICATE KEY UPDATE：(name, value, autoload)
+        $GLOBALS['o'][$args[0]] = $args[1];
+        return 1;
+    }
     public function get_results(array $args, string $output): array
     {
         $prefix = stripslashes(substr($args[0], 0, -1));
