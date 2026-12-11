@@ -1,0 +1,124 @@
+<?php
+/**
+ * IndexNow：只在线上站提交；发布、改动、改网址、下线都进队列，1 分钟后一次批量发送；失败留在队列 1 小时后再发；
+ * /<密钥>.txt 回应密钥，其他地址不接管。
+ */
+
+declare(strict_types=1);
+
+define('ABSPATH', __DIR__ . '/');
+const HOUR_IN_SECONDS = 3600;
+
+$GLOBALS['o'] = ['blog_public' => '1'];
+$GLOBALS['home'] = 'https://www.norenspring.com';
+$GLOBALS['scheduled'] = [];
+$GLOBALS['posts_sent'] = [];
+$GLOBALS['reply'] = 200;
+
+function add_action(string $hook, callable|string $callback, int $priority = 10, int $args = 1): void {}
+function get_option(string $name, mixed $default = false): mixed { return $GLOBALS['o'][$name] ?? $default; }
+function add_option(string $name, mixed $value, string $deprecated = '', bool $autoload = true): bool
+{
+    if (isset($GLOBALS['o'][$name])) return false;
+    $GLOBALS['o'][$name] = $value;
+    return true;
+}
+function update_option(string $name, mixed $value, bool $autoload = true): bool { $GLOBALS['o'][$name] = $value; return true; }
+function home_url(string $path = ''): string { return $GLOBALS['home'] . $path; }
+function wp_parse_url(string $url, int $component = -1): mixed { return parse_url($url, $component); }
+function is_post_type_viewable(string $type): bool { return $type !== 'spring_inquiry'; }
+function wp_is_post_revision(WP_Post $post): bool { return false; }
+function wp_is_post_autosave(WP_Post $post): bool { return false; }
+function get_permalink(WP_Post $post): string
+{
+    return $post->post_status === 'publish' ? 'https://www.norenspring.com/' . $post->post_type . '/' . $post->post_name . '/' : 'https://www.norenspring.com/?p=1';
+}
+function get_post_type_archive_link(string $type): string|false { return $type === 'page' ? false : 'https://www.norenspring.com/' . $type . '/'; }
+function wp_next_scheduled(string $hook): int|false { return $GLOBALS['scheduled'][$hook] ?? false; }
+function wp_schedule_single_event(int $time, string $hook): bool { $GLOBALS['scheduled'][$hook] = $time; return true; }
+function wp_json_encode(mixed $value, int $flags = 0): string|false { return json_encode($value, $flags); }
+function wp_remote_post(string $url, array $args): array { $GLOBALS['posts_sent'][] = [$url, json_decode($args['body'], true)]; return ['code' => $GLOBALS['reply']]; }
+function is_wp_error(mixed $thing): bool { return false; }
+function wp_remote_retrieve_response_code(array $response): int { return $response['code']; }
+function status_header(int $code): void { $GLOBALS['status'] = $code; }
+
+final class WP_Post
+{
+    public string $post_password = '';
+    public function __construct(public string $post_type, public string $post_name, public string $post_status = 'publish') {}
+}
+final class WP
+{
+    public function __construct(public string $request) {}
+}
+
+require __DIR__ . '/../inc/indexnow.php';
+
+function springapex_test_assert(bool $condition, string $message): void
+{
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+}
+$queue = static fn(): array => $GLOBALS['o'][SPRINGAPEX_INDEXNOW_QUEUE_OPTION] ?? [];
+$reset = static function (): void { unset($GLOBALS['o'][SPRINGAPEX_INDEXNOW_QUEUE_OPTION]); $GLOBALS['scheduled'] = []; $GLOBALS['posts_sent'] = []; };
+
+// 第一次发布：本篇、列表页、首页；1 分钟后发送。
+$news = new WP_Post('spring_news', 'die-spring-guide');
+springapex_indexnow_on_transition('publish', 'draft', $news);
+springapex_test_assert($queue() === ['https://www.norenspring.com/spring_news/die-spring-guide/', 'https://www.norenspring.com/spring_news/', 'https://www.norenspring.com/'], 'first publish: ' . json_encode($queue()));
+springapex_test_assert(isset($GLOBALS['scheduled'][SPRINGAPEX_INDEXNOW_HOOK]), 'send not scheduled');
+// 再改一次：不重复。
+springapex_indexnow_on_transition('publish', 'publish', $news);
+springapex_test_assert(count($queue()) === 3, 'duplicate queued');
+
+// 发送：一批 POST，带 host/key/keyLocation，成功清空队列，密钥此时生成。
+springapex_indexnow_send();
+[$url, $body] = $GLOBALS['posts_sent'][0];
+$key = $GLOBALS['o'][SPRINGAPEX_INDEXNOW_KEY_OPTION];
+springapex_test_assert($url === 'https://api.indexnow.org/indexnow' && preg_match('/^[a-f0-9]{32}$/', $key) === 1, 'endpoint or key');
+springapex_test_assert($body['host'] === 'www.norenspring.com' && $body['key'] === $key && $body['keyLocation'] === "https://www.norenspring.com/$key.txt" && count($body['urlList']) === 3, 'payload: ' . json_encode($body));
+springapex_test_assert($queue() === [], 'sent urls kept');
+
+// 失败：队列不动，1 小时后再发。
+$reset();
+$GLOBALS['reply'] = 429;
+springapex_indexnow_queue(['https://www.norenspring.com/about/']);
+$GLOBALS['scheduled'] = [];
+springapex_indexnow_send();
+springapex_test_assert($queue() === ['https://www.norenspring.com/about/'] && $GLOBALS['scheduled'][SPRINGAPEX_INDEXNOW_HOOK] > time() + 3000, 'failure not retried later');
+$GLOBALS['reply'] = 200;
+
+// 下线和改网址报旧网址；没发布过的、询盘、带密码的、外站地址都不报。
+$reset();
+springapex_indexnow_on_update(1, new WP_Post('spring_product', 'old', 'trash'), new WP_Post('spring_product', 'old'));
+springapex_indexnow_on_update(1, new WP_Post('spring_product', 'new'), new WP_Post('spring_product', 'old'));
+springapex_indexnow_on_update(1, new WP_Post('spring_product', 'same'), new WP_Post('spring_product', 'same'));
+springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product/old/'], 'old url: ' . json_encode($queue()));
+$reset();
+springapex_indexnow_on_transition('draft', 'draft', new WP_Post('spring_news', 'x', 'draft'));
+springapex_indexnow_on_transition('publish', 'new', new WP_Post('spring_inquiry', 'x'));
+$locked = new WP_Post('page', 'locked');
+$locked->post_password = 'secret';
+springapex_indexnow_on_transition('publish', 'draft', $locked);
+springapex_indexnow_queue(['https://evil.example/x', 'http://www.norenspring.com/x']);
+springapex_test_assert($queue() === [] && $GLOBALS['scheduled'] === [], 'non-public queued');
+
+// 非线上站（测试机、禁止索引）什么都不做。
+$GLOBALS['o']['blog_public'] = '0';
+springapex_indexnow_queue(['https://www.norenspring.com/x/']);
+springapex_test_assert($queue() === [], 'queued while search engines are discouraged');
+$GLOBALS['o']['blog_public'] = '1';
+$GLOBALS['home'] = 'http://localhost:8080';
+springapex_indexnow_queue(['https://www.norenspring.com/x/']);
+springapex_test_assert($queue() === [], 'queued on a copy of the site');
+
+// 密钥文件：线上站才回应，只认自己的密钥。
+springapex_serve_indexnow_key(new WP($key . '.txt'));
+springapex_test_assert(!isset($GLOBALS['status']), 'key served on a copy of the site');
+$GLOBALS['home'] = 'https://www.norenspring.com';
+springapex_serve_indexnow_key(new WP(str_repeat('0', 32) . '.txt'));
+springapex_serve_indexnow_key(new WP('llms.txt'));
+springapex_test_assert(!isset($GLOBALS['status']), 'wrong key served');
+
+echo "indexnow: ok\n";

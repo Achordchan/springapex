@@ -55,6 +55,7 @@ require_once SPRINGAPEX_DIR . '/inc/turnstile.php';
 require_once SPRINGAPEX_DIR . '/inc/hardening.php';
 require_once SPRINGAPEX_DIR . '/inc/favicon.php';
 require_once SPRINGAPEX_DIR . '/inc/llms-txt.php';
+require_once SPRINGAPEX_DIR . '/inc/indexnow.php';
 require_once SPRINGAPEX_DIR . '/inc/seed.php';
 require_once SPRINGAPEX_DIR . '/inc/setup.php';
 
