@@ -193,6 +193,8 @@ function springapex_indexnow_before_update(int $post_id): void
     springapex_indexnow_remember($post_id);
 }
 add_action('pre_post_update', 'springapex_indexnow_before_update', 10, 1);
+// 移到回收站时，WordPress 在 pre_post_update 之前就给别名加了 __trashed，所以在 wp_trash_post 先记下原网址。
+add_action('wp_trash_post', 'springapex_indexnow_before_update', 10, 1);
 
 /** 新建直接发布的文章没有 pre_post_update，在这里记下（发布前不公开）；改动已发布的文章时这里也兜底。 */
 function springapex_indexnow_on_transition(string $new_status, string $old_status, WP_Post $post): void

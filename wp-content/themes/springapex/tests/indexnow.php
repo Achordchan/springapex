@@ -183,6 +183,17 @@ $reset();
 $add(1, 'spring_product', 'old');
 $save([1], static function (): void { $GLOBALS['posts'][1]->post_status = 'trash'; });
 springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product/old/'], 'trashed: ' . json_encode($queue()));
+// 按 WordPress 的顺序移到回收站：wp_trash_post → 别名加 __trashed → pre_post_update → 状态改 trash。父页面的子页面也报新旧网址。
+$reset();
+$add(15, 'page', 'catalog');
+$add(16, 'page', 'coil', 15);
+springapex_indexnow_before_update(15); // wp_trash_post
+$GLOBALS['posts'][15]->post_name = 'catalog__trashed';
+springapex_indexnow_before_update(15); // pre_post_update
+$GLOBALS['posts'][15]->post_status = 'trash';
+springapex_indexnow_settle();
+springapex_test_assert($queue() === ['https://www.norenspring.com/catalog/', 'https://www.norenspring.com/catalog/coil/', 'https://www.norenspring.com/catalog__trashed/coil/'], 'trash order: ' . json_encode($queue()));
+unset($GLOBALS['posts'][15], $GLOBALS['posts'][16]);
 $reset();
 $add(2, 'spring_product', 'old');
 $save([2], static function (): void { $GLOBALS['posts'][2]->post_name = 'new'; });
