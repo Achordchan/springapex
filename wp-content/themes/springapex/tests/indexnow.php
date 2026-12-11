@@ -37,10 +37,39 @@ function get_post_type_archive_link(string $type): string|false { return $type =
 function wp_next_scheduled(string $hook): int|false { return $GLOBALS['scheduled'][$hook] ?? false; }
 function wp_schedule_single_event(int $time, string $hook): bool { $GLOBALS['scheduled'][$hook] = $time; return true; }
 function wp_json_encode(mixed $value, int $flags = 0): string|false { return json_encode($value, $flags); }
-function wp_remote_post(string $url, array $args): array { $GLOBALS['posts_sent'][] = [$url, json_decode($args['body'], true)]; return ['code' => $GLOBALS['reply']]; }
+function wp_remote_post(string $url, array $args): array
+{
+    $GLOBALS['posts_sent'][] = [$url, json_decode($args['body'], true)];
+    if (isset($GLOBALS['during_send'])) ($GLOBALS['during_send'])();
+    return ['code' => $GLOBALS['reply']];
+}
 function is_wp_error(mixed $thing): bool { return false; }
 function wp_remote_retrieve_response_code(array $response): int { return $response['code']; }
 function status_header(int $code): void { $GLOBALS['status'] = $code; }
+const ARRAY_A = 'ARRAY_A';
+// 队列行直接查「库」：这里的库就是 $GLOBALS['o']，按写入先后排。
+final class FakeWpdb
+{
+    public string $options = 'wp_options';
+    public function esc_like(string $text): string { return addcslashes($text, '_%\\'); }
+    public function prepare(string $sql, mixed ...$args): array { return $args; }
+    public function get_results(array $args, string $output): array
+    {
+        $prefix = stripslashes(substr($args[0], 0, -1));
+        $rows = [];
+        foreach ($GLOBALS['o'] as $name => $value) {
+            if (str_starts_with($name, $prefix)) $rows[] = ['option_name' => $name, 'option_value' => $value];
+        }
+        return array_slice($rows, 0, $args[1]);
+    }
+}
+$GLOBALS['wpdb'] = new FakeWpdb();
+function springapex_delete_option_if_unchanged(string $name, mixed $expected): bool
+{
+    if (($GLOBALS['o'][$name] ?? null) !== $expected) return false;
+    unset($GLOBALS['o'][$name]);
+    return true;
+}
 
 final class WP_Post
 {
@@ -60,8 +89,12 @@ function springapex_test_assert(bool $condition, string $message): void
         throw new RuntimeException($message);
     }
 }
-$queue = static fn(): array => $GLOBALS['o'][SPRINGAPEX_INDEXNOW_QUEUE_OPTION] ?? [];
-$reset = static function (): void { unset($GLOBALS['o'][SPRINGAPEX_INDEXNOW_QUEUE_OPTION]); $GLOBALS['scheduled'] = []; $GLOBALS['posts_sent'] = []; };
+$queue = static fn(): array => array_values(array_map(static fn(string $v): string => explode('|', $v, 2)[0], springapex_indexnow_queued(100)));
+$reset = static function (): void {
+    foreach (array_keys($GLOBALS['o']) as $name) if (str_starts_with($name, SPRINGAPEX_INDEXNOW_QUEUE_PREFIX)) unset($GLOBALS['o'][$name]);
+    $GLOBALS['scheduled'] = [];
+    $GLOBALS['posts_sent'] = [];
+};
 
 // 第一次发布：本篇、列表页、首页；1 分钟后发送。
 $news = new WP_Post('spring_news', 'die-spring-guide');
@@ -79,6 +112,20 @@ $key = $GLOBALS['o'][SPRINGAPEX_INDEXNOW_KEY_OPTION];
 springapex_test_assert($url === 'https://api.indexnow.org/indexnow' && preg_match('/^[a-f0-9]{32}$/', $key) === 1, 'endpoint or key');
 springapex_test_assert($body['host'] === 'www.norenspring.com' && $body['key'] === $key && $body['keyLocation'] === "https://www.norenspring.com/$key.txt" && count($body['urlList']) === 3, 'payload: ' . json_encode($body));
 springapex_test_assert($queue() === [], 'sent urls kept');
+
+// 发送途中又改过的网址（版本变了）不被删，留着下次发；没改过的照删。
+$reset();
+springapex_indexnow_queue(['https://www.norenspring.com/a/', 'https://www.norenspring.com/b/']);
+$GLOBALS['during_send'] = static function (): void { springapex_indexnow_queue(['https://www.norenspring.com/a/']); };
+springapex_indexnow_send();
+springapex_test_assert($queue() === ['https://www.norenspring.com/a/'], 'edit during send lost: ' . json_encode($queue()));
+unset($GLOBALS['during_send']);
+
+// 不经回收站直接删除：删之前报网址。
+$reset();
+springapex_indexnow_on_delete(5, new WP_Post('spring_case', 'gone'));
+springapex_indexnow_on_delete(6, new WP_Post('spring_case', 'draft-only', 'draft'));
+springapex_test_assert($queue() === ['https://www.norenspring.com/spring_case/gone/'], 'permanent delete: ' . json_encode($queue()));
 
 // 失败：队列不动，1 小时后再发。
 $reset();

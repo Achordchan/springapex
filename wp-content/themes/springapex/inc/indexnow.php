@@ -5,8 +5,9 @@
  *
  * 密钥是 32 位十六进制随机串，第一次要提交时生成，存 option springapex_indexnow_key，在 /<密钥>.txt 回应
  * （.txt 请求由 nginx 的 location / 交给 WordPress，见 deploy/nginx-norenspring.com.conf）。
- * 要提交的网址先进队列（option springapex_indexnow_queue），1 分钟后由 WP-Cron 一次批量 POST，
- * 同一篇连改几次也只发一次；POST 失败队列不动，1 小时后再发。
+ * 要提交的网址先进队列，1 分钟后由 WP-Cron 一次批量 POST，同一篇连改几次也只发一次；POST 失败队列不动，
+ * 1 小时后再发。队列每个网址单独一行 option（springapex_indexnow_q_<md5>，值是「网址|版本」）：并发保存各写各的行，
+ * 不会互相覆盖；发送时直接查库，成功后只删版本没变的行，发送途中又改过的网址留着下次发。
  * 只有线上站提交：home_url 的主机是 www.norenspring.com，并且「建议搜索引擎不索引」没勾（blog_public = 1）。
  */
 
@@ -19,7 +20,7 @@ if (!defined('ABSPATH')) {
 const SPRINGAPEX_INDEXNOW_ENDPOINT = 'https://api.indexnow.org/indexnow';
 const SPRINGAPEX_INDEXNOW_HOST = 'www.norenspring.com';
 const SPRINGAPEX_INDEXNOW_KEY_OPTION = 'springapex_indexnow_key';
-const SPRINGAPEX_INDEXNOW_QUEUE_OPTION = 'springapex_indexnow_queue';
+const SPRINGAPEX_INDEXNOW_QUEUE_PREFIX = 'springapex_indexnow_q_';
 const SPRINGAPEX_INDEXNOW_HOOK = 'springapex_indexnow_send';
 const SPRINGAPEX_INDEXNOW_BATCH = 10000;
 
@@ -92,9 +93,10 @@ function springapex_indexnow_queue(array $urls): void
     if (!$urls) {
         return;
     }
-    $queue = get_option(SPRINGAPEX_INDEXNOW_QUEUE_OPTION, []);
-    $queue = array_values(array_unique(array_merge(is_array($queue) ? $queue : [], array_values($urls))));
-    update_option(SPRINGAPEX_INDEXNOW_QUEUE_OPTION, $queue, false);
+    foreach (array_unique($urls) as $url) {
+        // 版本每次都不同，所以同一网址再改一次一定会写库，发送那边据此知道它在发送途中又变过。
+        update_option(SPRINGAPEX_INDEXNOW_QUEUE_PREFIX . md5($url), $url . '|' . uniqid('', true), false);
+    }
     if (!wp_next_scheduled(SPRINGAPEX_INDEXNOW_HOOK)) {
         wp_schedule_single_event(time() + 60, SPRINGAPEX_INDEXNOW_HOOK);
     }
@@ -131,18 +133,53 @@ function springapex_indexnow_on_update(int $post_id, WP_Post $after, WP_Post $be
 }
 add_action('post_updated', 'springapex_indexnow_on_update', 10, 3);
 
+/** 不经回收站直接删除（EMPTY_TRASH_DAYS 为 0 或强制删除）不触发上面两个钩子：删之前把网址报上。 */
+function springapex_indexnow_on_delete(int $post_id, WP_Post $post): void
+{
+    if (springapex_indexnow_post_counts($post)) {
+        springapex_indexnow_queue([(string) get_permalink($post)]);
+    }
+}
+add_action('before_delete_post', 'springapex_indexnow_on_delete', 10, 2);
+
+/**
+ * 队列里的行，直接查库（不经 option 缓存）：option_name => 「网址|版本」。
+ *
+ * @return array<string, string>
+ */
+function springapex_indexnow_queued(int $limit): array
+{
+    global $wpdb;
+    if (!is_object($wpdb)) {
+        return [];
+    }
+    $rows = $wpdb->get_results($wpdb->prepare(
+        "SELECT option_name, option_value FROM {$wpdb->options} WHERE option_name LIKE %s ORDER BY option_id LIMIT %d",
+        $wpdb->esc_like(SPRINGAPEX_INDEXNOW_QUEUE_PREFIX) . '%',
+        $limit
+    ), ARRAY_A);
+    $queued = [];
+    foreach (is_array($rows) ? $rows : [] as $row) {
+        $queued[(string) $row['option_name']] = (string) $row['option_value'];
+    }
+    return $queued;
+}
+
 /** 发送队列里的网址（每批最多 1 万条），成功的移出队列；失败的 1 小时后再发。 */
 function springapex_indexnow_send(): void
 {
-    $queue = get_option(SPRINGAPEX_INDEXNOW_QUEUE_OPTION, []);
-    if (!is_array($queue) || !$queue || !springapex_indexnow_enabled()) {
+    if (!springapex_indexnow_enabled()) {
+        return;
+    }
+    $queued = springapex_indexnow_queued(SPRINGAPEX_INDEXNOW_BATCH);
+    if (!$queued) {
         return;
     }
     $key = springapex_indexnow_key(true);
     if ($key === '') {
         return;
     }
-    $batch = array_slice($queue, 0, SPRINGAPEX_INDEXNOW_BATCH);
+    $batch = array_values(array_unique(array_map(static fn(string $value): string => explode('|', $value, 2)[0], $queued)));
     $response = wp_remote_post(SPRINGAPEX_INDEXNOW_ENDPOINT, [
         'timeout' => 15,
         'headers' => ['Content-Type' => 'application/json; charset=utf-8'],
@@ -155,11 +192,11 @@ function springapex_indexnow_send(): void
     ]);
     $code = is_wp_error($response) ? 0 : (int) wp_remote_retrieve_response_code($response);
     if ($code === 200 || $code === 202) {
-        // 发送期间又进队列的网址留着。
-        $current = get_option(SPRINGAPEX_INDEXNOW_QUEUE_OPTION, []);
-        $rest = array_values(array_diff(is_array($current) ? $current : [], $batch));
-        update_option(SPRINGAPEX_INDEXNOW_QUEUE_OPTION, $rest, false);
-        if ($rest && !wp_next_scheduled(SPRINGAPEX_INDEXNOW_HOOK)) {
+        // 只删发出去的那一版；发送途中又改过的网址版本变了，删不掉，留着下次发。
+        foreach ($queued as $name => $value) {
+            springapex_delete_option_if_unchanged($name, $value);
+        }
+        if (springapex_indexnow_queued(1) && !wp_next_scheduled(SPRINGAPEX_INDEXNOW_HOOK)) {
             wp_schedule_single_event(time() + 60, SPRINGAPEX_INDEXNOW_HOOK);
         }
         return;
