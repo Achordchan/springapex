@@ -30,9 +30,23 @@ function wp_parse_url(string $url, int $component = -1): mixed { return parse_ur
 function is_post_type_viewable(string $type): bool { return $type !== 'spring_inquiry'; }
 function wp_is_post_revision(WP_Post $post): bool { return false; }
 function wp_is_post_autosave(WP_Post $post): bool { return false; }
+// 页面网址带上级页面的别名（/about/team/），其他类型是 /类型/别名/；分类网址（%category%）用 $post->category 模拟。
 function get_permalink(WP_Post $post): string
 {
-    return $post->post_status === 'publish' ? 'https://www.norenspring.com/' . $post->post_type . '/' . $post->post_name . '/' : 'https://www.norenspring.com/?p=1';
+    if ($post->post_status !== 'publish') return 'https://www.norenspring.com/?p=' . $post->ID;
+    if ($post->post_type === 'page') {
+        $path = $post->post_name;
+        for ($parent = $GLOBALS['posts'][$post->post_parent] ?? null; $parent; $parent = $GLOBALS['posts'][$parent->post_parent] ?? null) $path = $parent->post_name . '/' . $path;
+        return 'https://www.norenspring.com/' . $path . '/';
+    }
+    return 'https://www.norenspring.com/' . ($post->category !== '' ? $post->category : $post->post_type) . '/' . $post->post_name . '/';
+}
+$GLOBALS['posts'] = [];
+function get_post(int $id): ?WP_Post { return $GLOBALS['posts'][$id] ?? null; }
+function is_post_type_hierarchical(string $type): bool { return $type === 'page'; }
+function get_posts(array $args): array
+{
+    return array_values(array_filter($GLOBALS['posts'], static fn(WP_Post $p): bool => $p->post_type === $args['post_type'] && $p->post_status === $args['post_status'] && in_array($p->post_parent, $args['post_parent__in'], true)));
 }
 function get_post_type_archive_link(string $type): string|false { return $type === 'page' ? false : 'https://www.norenspring.com/' . $type . '/'; }
 function wp_next_scheduled(string $hook): int|false { return $GLOBALS['scheduled'][$hook] ?? false; }
@@ -81,6 +95,9 @@ function springapex_delete_option_if_unchanged(string $name, mixed $expected): b
 final class WP_Post
 {
     public string $post_password = '';
+    public int $ID = 0;
+    public int $post_parent = 0;
+    public string $category = '';
     public function __construct(public string $post_type, public string $post_name, public string $post_status = 'publish') {}
 }
 final class WP
@@ -145,19 +162,63 @@ $GLOBALS['reply'] = 200;
 
 // 下线和改网址报旧网址；没发布过的、询盘、带密码的、外站地址都不报。
 $reset();
-springapex_indexnow_on_update(1, new WP_Post('spring_product', 'old', 'trash'), new WP_Post('spring_product', 'old'));
-springapex_indexnow_on_update(1, new WP_Post('spring_product', 'new'), new WP_Post('spring_product', 'old'));
-springapex_indexnow_on_update(1, new WP_Post('spring_product', 'same'), new WP_Post('spring_product', 'same'));
-springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product/old/'], 'old url: ' . json_encode($queue()));
-// 公开的加了密码（网址不变）：报；本来就带密码的再改：不报。
+// 保存一次：保存前记下网址，$change 改「库」里的文章，请求结束时比较。
+$save = static function (array $ids, callable $change): void {
+    foreach ($ids as $id) springapex_indexnow_remember($id);
+    $change();
+    springapex_indexnow_settle();
+};
+$add = static function (int $id, string $type, string $name, int $parent = 0): WP_Post {
+    $post = new WP_Post($type, $name);
+    $post->ID = $id;
+    $post->post_parent = $parent;
+    return $GLOBALS['posts'][$id] = $post;
+};
+$add(1, 'spring_product', 'old');
+$save([1], static function (): void { $GLOBALS['posts'][1]->post_status = 'trash'; });
+springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product/old/'], 'trashed: ' . json_encode($queue()));
 $reset();
-$protected = new WP_Post('spring_product', 'pw');
-$protected->post_password = 'secret';
-springapex_indexnow_on_update(1, $protected, new WP_Post('spring_product', 'pw'));
-$was_protected = new WP_Post('spring_product', 'pw2');
-$was_protected->post_password = 'secret';
-springapex_indexnow_on_update(1, clone $was_protected, $was_protected);
+$add(2, 'spring_product', 'old');
+$save([2], static function (): void { $GLOBALS['posts'][2]->post_name = 'new'; });
+springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product/old/', 'https://www.norenspring.com/spring_product/new/'], 'renamed: ' . json_encode($queue()));
+$reset();
+$add(3, 'spring_product', 'same');
+$save([3], static function (): void {});
+springapex_test_assert($queue() === [], 'unchanged url queued');
+// 公开的加了密码（网址不变）：报；本来就带密码的再改：不报；草稿不报。
+$add(4, 'spring_product', 'pw');
+$save([4], static function (): void { $GLOBALS['posts'][4]->post_password = 'secret'; });
+$add(5, 'spring_product', 'pw2')->post_password = 'secret';
+$save([5], static function (): void { $GLOBALS['posts'][5]->post_name = 'pw3'; });
+$add(6, 'spring_product', 'draft')->post_status = 'draft';
+$save([6], static function (): void { $GLOBALS['posts'][6]->post_status = 'trash'; });
 springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product/pw/'], 'password added: ' . json_encode($queue()));
+// 网址按分类生成时，保存时才改分类：用保存前记下的旧网址。
+$reset();
+$add(7, 'post', 'coil')->category = 'springs';
+$save([7], static function (): void { $GLOBALS['posts'][7]->category = 'news'; });
+springapex_test_assert($queue() === ['https://www.norenspring.com/springs/coil/', 'https://www.norenspring.com/news/coil/'], 'category change: ' . json_encode($queue()));
+// 父页面改别名：子孙页面的新旧网址也报；没发布的子页面不报。
+$reset();
+$add(10, 'page', 'about');
+$add(11, 'page', 'team', 10);
+$add(12, 'page', 'lab', 11);
+$add(13, 'page', 'hidden', 10)->post_status = 'draft';
+$save([10], static function (): void { $GLOBALS['posts'][10]->post_name = 'company'; });
+springapex_test_assert($queue() === [
+    'https://www.norenspring.com/about/', 'https://www.norenspring.com/company/',
+    'https://www.norenspring.com/about/team/', 'https://www.norenspring.com/company/team/',
+    'https://www.norenspring.com/about/team/lab/', 'https://www.norenspring.com/company/team/lab/',
+], 'descendants: ' . json_encode($queue()));
+// 子页面挪到别的上级下面：它和它的子页面一起报。
+$reset();
+$add(14, 'page', 'products');
+$save([11], static function (): void { $GLOBALS['posts'][11]->post_parent = 14; });
+springapex_test_assert($queue() === [
+    'https://www.norenspring.com/company/team/', 'https://www.norenspring.com/products/team/',
+    'https://www.norenspring.com/company/team/lab/', 'https://www.norenspring.com/products/team/lab/',
+], 'moved: ' . json_encode($queue()));
+$GLOBALS['posts'] = [];
 $reset();
 springapex_indexnow_on_transition('draft', 'draft', new WP_Post('spring_news', 'x', 'draft'));
 springapex_indexnow_on_transition('publish', 'new', new WP_Post('spring_inquiry', 'x'));
