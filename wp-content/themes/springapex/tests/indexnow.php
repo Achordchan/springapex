@@ -46,7 +46,7 @@ function get_post(int $id): ?WP_Post { return $GLOBALS['posts'][$id] ?? null; }
 function is_post_type_hierarchical(string $type): bool { return $type === 'page'; }
 function get_posts(array $args): array
 {
-    return array_values(array_filter($GLOBALS['posts'], static fn(WP_Post $p): bool => $p->post_type === $args['post_type'] && $p->post_status === $args['post_status'] && in_array($p->post_parent, $args['post_parent__in'], true)));
+    return array_values(array_filter($GLOBALS['posts'], static fn(WP_Post $p): bool => $p->post_type === $args['post_type'] && ($args['post_status'] === 'any' ? $p->post_status !== 'trash' : $p->post_status === $args['post_status']) && in_array($p->post_parent, $args['post_parent__in'], true)));
 }
 function get_post_type_archive_link(string $type): string|false { return $type === 'page' ? false : 'https://www.norenspring.com/' . $type . '/'; }
 function wp_next_scheduled(string $hook): int|false { return $GLOBALS['scheduled'][$hook] ?? false; }
@@ -120,13 +120,27 @@ $reset = static function (): void {
     $GLOBALS['posts_sent'] = [];
 };
 
-// 第一次发布：本篇、列表页、首页；1 分钟后发送。
-$news = new WP_Post('spring_news', 'die-spring-guide');
-springapex_indexnow_on_transition('publish', 'draft', $news);
+// 保存一次：保存前记下网址，$change 改「库」里的文章，请求结束时比较。
+$save = static function (array $ids, callable $change): void {
+    foreach ($ids as $id) springapex_indexnow_before_update($id);
+    $change();
+    springapex_indexnow_settle();
+};
+$add = static function (int $id, string $type, string $name, int $parent = 0): WP_Post {
+    $post = new WP_Post($type, $name);
+    $post->ID = $id;
+    $post->post_parent = $parent;
+    return $GLOBALS['posts'][$id] = $post;
+};
+
+// 第一次发布（新建直接发布，没有 pre_post_update）：请求结束时报本篇最终网址、列表页、首页；1 分钟后发送。
+$news = $add(20, 'spring_news', 'die-spring-guide');
+springapex_indexnow_on_transition('publish', 'new', $news);
+springapex_indexnow_settle();
 springapex_test_assert($queue() === ['https://www.norenspring.com/spring_news/die-spring-guide/', 'https://www.norenspring.com/spring_news/', 'https://www.norenspring.com/'], 'first publish: ' . json_encode($queue()));
 springapex_test_assert(isset($GLOBALS['scheduled'][SPRINGAPEX_INDEXNOW_HOOK]), 'send not scheduled');
 // 再改一次：不重复。
-springapex_indexnow_on_transition('publish', 'publish', $news);
+$save([20], static function (): void {});
 springapex_test_assert(count($queue()) === 3, 'duplicate queued');
 
 // 发送：一批 POST，带 host/key/keyLocation，成功清空队列，密钥此时生成。
@@ -145,10 +159,14 @@ springapex_indexnow_send();
 springapex_test_assert($queue() === ['https://www.norenspring.com/a/'], 'edit during send lost: ' . json_encode($queue()));
 unset($GLOBALS['during_send']);
 
-// 不经回收站直接删除：删之前报网址。
+// 不经回收站直接删除：删之前记下，删完再比；草稿删了不报。
 $reset();
-springapex_indexnow_on_delete(5, new WP_Post('spring_case', 'gone'));
-springapex_indexnow_on_delete(6, new WP_Post('spring_case', 'draft-only', 'draft'));
+$add(21, 'spring_case', 'gone');
+$add(22, 'spring_case', 'draft-only')->post_status = 'draft';
+springapex_indexnow_on_delete(21);
+springapex_indexnow_on_delete(22);
+unset($GLOBALS['posts'][21], $GLOBALS['posts'][22]);
+springapex_indexnow_settle();
 springapex_test_assert($queue() === ['https://www.norenspring.com/spring_case/gone/'], 'permanent delete: ' . json_encode($queue()));
 
 // 失败：队列不动，1 小时后再发。
@@ -162,29 +180,18 @@ $GLOBALS['reply'] = 200;
 
 // 下线和改网址报旧网址；没发布过的、询盘、带密码的、外站地址都不报。
 $reset();
-// 保存一次：保存前记下网址，$change 改「库」里的文章，请求结束时比较。
-$save = static function (array $ids, callable $change): void {
-    foreach ($ids as $id) springapex_indexnow_remember($id);
-    $change();
-    springapex_indexnow_settle();
-};
-$add = static function (int $id, string $type, string $name, int $parent = 0): WP_Post {
-    $post = new WP_Post($type, $name);
-    $post->ID = $id;
-    $post->post_parent = $parent;
-    return $GLOBALS['posts'][$id] = $post;
-};
 $add(1, 'spring_product', 'old');
 $save([1], static function (): void { $GLOBALS['posts'][1]->post_status = 'trash'; });
 springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product/old/'], 'trashed: ' . json_encode($queue()));
 $reset();
 $add(2, 'spring_product', 'old');
 $save([2], static function (): void { $GLOBALS['posts'][2]->post_name = 'new'; });
-springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product/old/', 'https://www.norenspring.com/spring_product/new/'], 'renamed: ' . json_encode($queue()));
+springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product/new/', 'https://www.norenspring.com/spring_product/old/'], 'renamed: ' . json_encode($queue()));
 $reset();
 $add(3, 'spring_product', 'same');
 $save([3], static function (): void {});
-springapex_test_assert($queue() === [], 'unchanged url queued');
+springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product/same/'], 'edited: ' . json_encode($queue()));
+$reset();
 // 公开的加了密码（网址不变）：报；本来就带密码的再改：不报；草稿不报。
 $add(4, 'spring_product', 'pw');
 $save([4], static function (): void { $GLOBALS['posts'][4]->post_password = 'secret'; });
@@ -197,7 +204,21 @@ springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product
 $reset();
 $add(7, 'post', 'coil')->category = 'springs';
 $save([7], static function (): void { $GLOBALS['posts'][7]->category = 'news'; });
-springapex_test_assert($queue() === ['https://www.norenspring.com/springs/coil/', 'https://www.norenspring.com/news/coil/'], 'category change: ' . json_encode($queue()));
+springapex_test_assert($queue() === ['https://www.norenspring.com/news/coil/', 'https://www.norenspring.com/springs/coil/'], 'category change: ' . json_encode($queue()));
+// 草稿经编辑器发布：发布时分类还没存，请求结束时报的是最终分类的网址。
+$reset();
+$add(8, 'post', 'wire')->post_status = 'draft';
+$save([8], static function (): void { $GLOBALS['posts'][8]->post_status = 'publish'; });
+springapex_test_assert($queue() !== [], 'publish not queued');
+$reset();
+$add(9, 'post', 'wire2')->post_status = 'draft';
+springapex_indexnow_before_update(9);
+$GLOBALS['posts'][9]->post_status = 'publish';
+$GLOBALS['posts'][9]->category = 'uncategorized';
+springapex_indexnow_on_transition('publish', 'draft', $GLOBALS['posts'][9]);
+$GLOBALS['posts'][9]->category = 'springs';
+springapex_indexnow_settle();
+springapex_test_assert($queue() === ['https://www.norenspring.com/springs/wire2/', 'https://www.norenspring.com/post/', 'https://www.norenspring.com/'], 'rest publish: ' . json_encode($queue()));
 // 父页面改别名：子孙页面的新旧网址也报；没发布的子页面不报。
 $reset();
 $add(10, 'page', 'about');
@@ -206,7 +227,7 @@ $add(12, 'page', 'lab', 11);
 $add(13, 'page', 'hidden', 10)->post_status = 'draft';
 $save([10], static function (): void { $GLOBALS['posts'][10]->post_name = 'company'; });
 springapex_test_assert($queue() === [
-    'https://www.norenspring.com/about/', 'https://www.norenspring.com/company/',
+    'https://www.norenspring.com/company/', 'https://www.norenspring.com/about/',
     'https://www.norenspring.com/about/team/', 'https://www.norenspring.com/company/team/',
     'https://www.norenspring.com/about/team/lab/', 'https://www.norenspring.com/company/team/lab/',
 ], 'descendants: ' . json_encode($queue()));
@@ -215,16 +236,35 @@ $reset();
 $add(14, 'page', 'products');
 $save([11], static function (): void { $GLOBALS['posts'][11]->post_parent = 14; });
 springapex_test_assert($queue() === [
-    'https://www.norenspring.com/company/team/', 'https://www.norenspring.com/products/team/',
+    'https://www.norenspring.com/products/team/', 'https://www.norenspring.com/company/team/',
     'https://www.norenspring.com/company/team/lab/', 'https://www.norenspring.com/products/team/lab/',
 ], 'moved: ' . json_encode($queue()));
 $GLOBALS['posts'] = [];
 $reset();
-springapex_indexnow_on_transition('draft', 'draft', new WP_Post('spring_news', 'x', 'draft'));
-springapex_indexnow_on_transition('publish', 'new', new WP_Post('spring_inquiry', 'x'));
-$locked = new WP_Post('page', 'locked');
-$locked->post_password = 'secret';
-springapex_indexnow_on_transition('publish', 'draft', $locked);
+// 父页面带密码：它自己不报，子页面改了网址照报。
+$add(30, 'page', 'private-hub')->post_password = 'secret';
+$add(31, 'page', 'open-child', 30);
+$save([30], static function (): void { $GLOBALS['posts'][30]->post_name = 'hub'; });
+springapex_test_assert($queue() === ['https://www.norenspring.com/private-hub/open-child/', 'https://www.norenspring.com/hub/open-child/'], 'child of protected parent: ' . json_encode($queue()));
+// 删除父页面：子页面改挂到上一级，新旧网址都报。
+$reset();
+$add(32, 'page', 'parent');
+$add(33, 'page', 'kid', 32);
+springapex_indexnow_on_delete(32);
+unset($GLOBALS['posts'][32]);
+$GLOBALS['posts'][33]->post_parent = 0;
+springapex_indexnow_settle();
+springapex_test_assert($queue() === ['https://www.norenspring.com/parent/', 'https://www.norenspring.com/parent/kid/', 'https://www.norenspring.com/kid/'], 'deleted parent: ' . json_encode($queue()));
+$GLOBALS['posts'] = [];
+$reset();
+$add(40, 'spring_news', 'x')->post_status = 'draft';
+$save([40], static function (): void {});
+$add(41, 'spring_inquiry', 'x');
+springapex_indexnow_on_transition('publish', 'new', $GLOBALS['posts'][41]);
+$add(42, 'page', 'locked')->post_password = 'secret';
+springapex_indexnow_on_transition('publish', 'draft', $GLOBALS['posts'][42]);
+springapex_indexnow_settle();
+$GLOBALS['posts'] = [];
 springapex_indexnow_queue(['https://evil.example/x', 'http://www.norenspring.com/x']);
 springapex_test_assert($queue() === [] && $GLOBALS['scheduled'] === [], 'non-public queued');
 

@@ -127,33 +127,16 @@ function springapex_indexnow_upsert(string $name, string $value): void
     wp_cache_delete('alloptions', 'options');
 }
 
-/** 新发布或改动：这一篇的网址；第一次发布时连带它的列表页（/news/ 等）和首页。 */
-function springapex_indexnow_on_transition(string $new_status, string $old_status, WP_Post $post): void
-{
-    if ($new_status !== 'publish' || !springapex_indexnow_post_counts($post) || wp_is_post_revision($post) || wp_is_post_autosave($post)) {
-        return;
-    }
-    $urls = [(string) get_permalink($post)];
-    if ($old_status !== 'publish') {
-        $archive = get_post_type_archive_link($post->post_type);
-        if (is_string($archive)) {
-            $urls[] = $archive;
-        }
-        $urls[] = home_url('/');
-    }
-    springapex_indexnow_queue($urls);
-}
-add_action('transition_post_status', 'springapex_indexnow_on_transition', 10, 3);
-
 /**
- * 改了网址、下线、移到回收站或加了密码：旧网址也要报，引擎才会去确认它已 404、跳转或不再公开。
- * 保存之前（pre_post_update，这时分类还没改，%category% 之类的网址还是旧的）记下这一篇和它所有已发布子页面的网址；
- * 请求结束时（shutdown，编辑器经 REST 另存的分类也已写好）再比：不再公开的报旧网址，网址变了的新旧都报。
- * 改父页面的别名或上级时，跟着变网址的子页面也这样报。之前就不公开的（草稿、本来就带密码的）不报。
+ * 一篇文章在这次请求里被保存、发布、下线或删除时，先记下它和它所有子孙页面当时的公开网址；请求结束时（shutdown：编辑器经
+ * REST 另存的分类、删除父页面后子页面的改挂都已完成）再比：
+ * - 这一篇现在公开：报它最终的网址；第一次公开的，连带它的列表页（/news/ 等）和首页。
+ * - 它之前公开、现在不公开（下线、回收站、加密码、删除）或网址变了（改别名、上级、%category% 的分类）：报旧网址。
+ * - 子孙页面各看各的（父页面带密码不影响子页面）：网址变了新旧都报，不再公开的报旧网址。
  */
 const SPRINGAPEX_INDEXNOW_MAX_DESCENDANTS = 500;
 
-/** @return array<int, WP_Post> 这一篇已发布的子孙页面（分层文章类型才有），最多 500 个。 */
+/** @return array<int, WP_Post> 这一篇的子孙页面（分层文章类型才有，草稿等也算在内以便往下找），最多 500 个。 */
 function springapex_indexnow_descendants(WP_Post $post): array
 {
     if (!is_post_type_hierarchical($post->post_type)) {
@@ -164,7 +147,7 @@ function springapex_indexnow_descendants(WP_Post $post): array
     while ($parents && count($found) < SPRINGAPEX_INDEXNOW_MAX_DESCENDANTS) {
         $children = get_posts([
             'post_type' => $post->post_type,
-            'post_status' => 'publish',
+            'post_status' => 'any',
             'post_parent__in' => $parents,
             'numberposts' => SPRINGAPEX_INDEXNOW_MAX_DESCENDANTS,
             'orderby' => 'ID',
@@ -182,34 +165,71 @@ function springapex_indexnow_descendants(WP_Post $post): array
     return array_slice($found, 0, SPRINGAPEX_INDEXNOW_MAX_DESCENDANTS, true);
 }
 
-function springapex_indexnow_remember(int $post_id): void
+/**
+ * 记下保存前的状态（每篇每个请求只记第一次）。$was_public 为 null 时按文章现在的状态算；发布钩子里文章已经是发布状态，
+ * 由调用方给出发布前是否公开。
+ */
+function springapex_indexnow_remember(int $post_id, ?bool $was_public = null): void
 {
     if (isset($GLOBALS['springapex_indexnow_before'][$post_id]) || !springapex_indexnow_enabled()) {
         return;
     }
     $post = get_post($post_id);
-    if (!$post instanceof WP_Post || !springapex_indexnow_post_counts($post)) {
+    if (!$post instanceof WP_Post || $post->post_type === 'attachment' || wp_is_post_revision($post) || wp_is_post_autosave($post) || !is_post_type_viewable($post->post_type)) {
         return;
     }
-    $urls = [$post_id => (string) get_permalink($post)];
+    $public = $was_public ?? springapex_indexnow_post_counts($post);
+    $urls = $public ? [$post_id => (string) get_permalink($post)] : [];
     foreach (springapex_indexnow_descendants($post) as $id => $child) {
         if (springapex_indexnow_post_counts($child)) {
             $urls[$id] = (string) get_permalink($child);
         }
     }
-    $GLOBALS['springapex_indexnow_before'][$post_id] = $urls;
+    $GLOBALS['springapex_indexnow_before'][$post_id] = ['public' => $public, 'urls' => $urls];
 }
-add_action('pre_post_update', 'springapex_indexnow_remember', 10, 1);
+
+function springapex_indexnow_before_update(int $post_id): void
+{
+    springapex_indexnow_remember($post_id);
+}
+add_action('pre_post_update', 'springapex_indexnow_before_update', 10, 1);
+
+/** 新建直接发布的文章没有 pre_post_update，在这里记下（发布前不公开）；改动已发布的文章时这里也兜底。 */
+function springapex_indexnow_on_transition(string $new_status, string $old_status, WP_Post $post): void
+{
+    if ($new_status === 'publish' || $old_status === 'publish') {
+        springapex_indexnow_remember($post->ID, $old_status === 'publish' ? null : false);
+    }
+}
+add_action('transition_post_status', 'springapex_indexnow_on_transition', 10, 3);
+
+/** 不经回收站直接删除：删之前记下，删完（子页面已改挂）再比。 */
+function springapex_indexnow_on_delete(int $post_id): void
+{
+    springapex_indexnow_remember($post_id);
+}
+add_action('before_delete_post', 'springapex_indexnow_on_delete', 10, 1);
 
 function springapex_indexnow_settle(): void
 {
     $before = $GLOBALS['springapex_indexnow_before'] ?? [];
     $GLOBALS['springapex_indexnow_before'] = [];
     $urls = [];
-    foreach ($before as $old) {
-        foreach ($old as $id => $url) {
-            $post = get_post($id);
-            $now = $post instanceof WP_Post && springapex_indexnow_post_counts($post) ? (string) get_permalink($post) : '';
+    foreach ($before as $post_id => $snapshot) {
+        $post = get_post($post_id);
+        if ($post instanceof WP_Post && springapex_indexnow_post_counts($post)) {
+            $urls[] = (string) get_permalink($post);
+            if (!$snapshot['public']) {
+                $archive = get_post_type_archive_link($post->post_type);
+                if (is_string($archive)) {
+                    $urls[] = $archive;
+                }
+                $urls[] = home_url('/');
+            }
+        }
+        foreach ($snapshot['urls'] as $id => $url) {
+            $item = $id === $post_id ? $post : get_post($id);
+            $now = $item instanceof WP_Post && springapex_indexnow_post_counts($item) ? (string) get_permalink($item) : '';
             if ($now !== $url) {
                 $urls[] = $url;
                 if ($now !== '') {
@@ -223,15 +243,6 @@ function springapex_indexnow_settle(): void
     }
 }
 add_action('shutdown', 'springapex_indexnow_settle', 0);
-
-/** 不经回收站直接删除（EMPTY_TRASH_DAYS 为 0 或强制删除）不触发上面两个钩子：删之前把网址报上。 */
-function springapex_indexnow_on_delete(int $post_id, WP_Post $post): void
-{
-    if (springapex_indexnow_post_counts($post)) {
-        springapex_indexnow_queue([(string) get_permalink($post)]);
-    }
-}
-add_action('before_delete_post', 'springapex_indexnow_on_delete', 10, 2);
 
 /**
  * 队列里的行，直接查库（不经 option 缓存）：option_name => 「网址|版本」。
