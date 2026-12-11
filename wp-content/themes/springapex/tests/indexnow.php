@@ -149,6 +149,15 @@ springapex_indexnow_on_update(1, new WP_Post('spring_product', 'old', 'trash'), 
 springapex_indexnow_on_update(1, new WP_Post('spring_product', 'new'), new WP_Post('spring_product', 'old'));
 springapex_indexnow_on_update(1, new WP_Post('spring_product', 'same'), new WP_Post('spring_product', 'same'));
 springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product/old/'], 'old url: ' . json_encode($queue()));
+// 公开的加了密码（网址不变）：报；本来就带密码的再改：不报。
+$reset();
+$protected = new WP_Post('spring_product', 'pw');
+$protected->post_password = 'secret';
+springapex_indexnow_on_update(1, $protected, new WP_Post('spring_product', 'pw'));
+$was_protected = new WP_Post('spring_product', 'pw2');
+$was_protected->post_password = 'secret';
+springapex_indexnow_on_update(1, clone $was_protected, $was_protected);
+springapex_test_assert($queue() === ['https://www.norenspring.com/spring_product/pw/'], 'password added: ' . json_encode($queue()));
 $reset();
 springapex_indexnow_on_transition('draft', 'draft', new WP_Post('spring_news', 'x', 'draft'));
 springapex_indexnow_on_transition('publish', 'new', new WP_Post('spring_inquiry', 'x'));
@@ -163,6 +172,21 @@ $GLOBALS['o']['blog_public'] = '0';
 springapex_indexnow_queue(['https://www.norenspring.com/x/']);
 springapex_test_assert($queue() === [], 'queued while search engines are discouraged');
 $GLOBALS['o']['blog_public'] = '1';
+// 队列里有网址时临时禁止索引：发送什么都不做也不排下一次；重新允许索引时排上发送。
+$reset();
+springapex_indexnow_queue(['https://www.norenspring.com/wait/']);
+$GLOBALS['scheduled'] = [];
+$GLOBALS['o']['blog_public'] = '0';
+springapex_indexnow_send();
+springapex_test_assert($GLOBALS['posts_sent'] === [] && $GLOBALS['scheduled'] === [], 'sent while discouraged');
+springapex_indexnow_on_blog_public('0', '0');
+springapex_test_assert($GLOBALS['scheduled'] === [], 'scheduled while still discouraged');
+$GLOBALS['o']['blog_public'] = '1';
+springapex_indexnow_on_blog_public('0', '1');
+springapex_test_assert(isset($GLOBALS['scheduled'][SPRINGAPEX_INDEXNOW_HOOK]), 'not rescheduled when indexing came back');
+springapex_indexnow_send();
+springapex_test_assert($queue() === [] && count($GLOBALS['posts_sent']) === 1, 'pending url not sent after reenabling');
+$reset();
 $GLOBALS['home'] = 'http://localhost:8080';
 springapex_indexnow_queue(['https://www.norenspring.com/x/']);
 springapex_test_assert($queue() === [], 'queued on a copy of the site');

@@ -145,14 +145,17 @@ function springapex_indexnow_on_transition(string $new_status, string $old_statu
 }
 add_action('transition_post_status', 'springapex_indexnow_on_transition', 10, 3);
 
-/** 改了网址、下线或移到回收站：旧网址也要报，引擎才会去确认它已 404 或跳转。 */
+/**
+ * 改了网址、下线、移到回收站或加了密码：旧网址也要报，引擎才会去确认它已 404、跳转或不再公开。
+ * 之前就不公开的（草稿、本来就带密码的）不报。
+ */
 function springapex_indexnow_on_update(int $post_id, WP_Post $after, WP_Post $before): void
 {
     if (!springapex_indexnow_post_counts($before)) {
         return;
     }
     $old = (string) get_permalink($before);
-    if ($after->post_status !== 'publish' || $old !== (string) get_permalink($after)) {
+    if (!springapex_indexnow_post_counts($after) || $old !== (string) get_permalink($after)) {
         springapex_indexnow_queue([$old]);
     }
 }
@@ -231,3 +234,14 @@ function springapex_indexnow_send(): void
     }
 }
 add_action(SPRINGAPEX_INDEXNOW_HOOK, 'springapex_indexnow_send');
+
+/**
+ * 发送时站点暂时禁止索引（blog_public 为 0）会直接返回、不再排下一次；重新允许索引时，队列里还有网址就排上发送。
+ */
+function springapex_indexnow_on_blog_public(mixed $old_value, mixed $value): void
+{
+    if ((string) $value === '1' && springapex_indexnow_enabled() && springapex_indexnow_queued(1) && !wp_next_scheduled(SPRINGAPEX_INDEXNOW_HOOK)) {
+        wp_schedule_single_event(time() + 60, SPRINGAPEX_INDEXNOW_HOOK);
+    }
+}
+add_action('update_option_blog_public', 'springapex_indexnow_on_blog_public', 10, 2);
