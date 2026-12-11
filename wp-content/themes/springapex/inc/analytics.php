@@ -1,6 +1,6 @@
 <?php
 /**
- * 跟踪代码输出：Google Tag Manager 容器，以及后台维护的三个自定义代码位。
+ * 跟踪代码输出：Google Tag Manager 容器、Microsoft Clarity，以及后台维护的三个自定义代码位。
  *
  * WordPress 核心没有「在 head / body 前后插代码」的界面，只有 wp_head、
  * wp_body_open、wp_footer 三个钩子，而 header.php 与 footer.php 三个都已在位。
@@ -41,6 +41,12 @@ const SPRINGAPEX_TRACKING_OPTION = 'springapex_tracking_settings';
 
 /** 客户提供的容器号，仅作为站点从未保存过跟踪设置时的种子值。 */
 const SPRINGAPEX_TRACKING_DEFAULT_GTM_ID = 'GTM-W3B3NW5N';
+
+/**
+ * Microsoft Clarity 项目号的种子值（2026-12-11 建的 norenspring.com 项目），规则同 GTM：后台从未保存过
+ * clarity_id 时才用它，后台保存的空串是「主动关掉」。
+ */
+const SPRINGAPEX_TRACKING_DEFAULT_CLARITY_ID = 'zrbmzubq18';
 
 /**
  * 延迟模式下，访客一直没有操作时，页面 load 之后多久兜底加载 GTM（毫秒）。
@@ -119,6 +125,24 @@ function springapex_gtm_container_id(): string
 }
 
 /**
+ * 当前请求应当输出的 Microsoft Clarity 项目号；空串表示不输出。只在生产站输出，格式不对整段不输出。
+ * 本站没有 Cookie 横幅（见文件头），Clarity 收不到同意信号时，对欧洲经济区、英国和瑞士的访客默认不写 Cookie。
+ */
+function springapex_clarity_project_id(): string
+{
+    $settings = springapex_tracking_settings();
+    $project_id = array_key_exists('clarity_id', $settings)
+        ? strtolower(trim((string) $settings['clarity_id']))
+        : SPRINGAPEX_TRACKING_DEFAULT_CLARITY_ID;
+
+    if ($project_id === '' || !springapex_tracking_is_enabled()) {
+        return '';
+    }
+
+    return preg_match('/^[a-z0-9]{6,20}$/', $project_id) === 1 ? $project_id : '';
+}
+
+/**
  * GTM 是否延迟到首次交互（或 load 后兜底计时）才加载。
  *
  * GTM 带出的 GA4 与 Ads 两个 Google 代码在手机上占主线程 400–800 ms，是本站
@@ -179,6 +203,21 @@ add_action('wp_head', static function (): void {
         . "})(window,document,'script','dataLayer','" . esc_js($container_id) . "');</script>\n"
         . "<!-- End Google Tag Manager -->\n";
 }, 1);
+
+// Microsoft Clarity 官方代码（异步加载，不挡首屏），排在 GTM 之后。
+add_action('wp_head', static function (): void {
+    $project_id = springapex_clarity_project_id();
+    if ($project_id === '') {
+        return;
+    }
+
+    echo "<!-- Microsoft Clarity -->\n"
+        . "<script>(function(c,l,a,r,i,t,y){c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};\n"
+        . "t=l.createElement(r);t.async=1;t.src=\"https://www.clarity.ms/tag/\"+i;\n"
+        . "y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);\n"
+        . "})(window,document,\"clarity\",\"script\",\"" . esc_js($project_id) . "\");</script>\n"
+        . "<!-- End Microsoft Clarity -->\n";
+}, 2);
 
 // GTM 第二段：紧跟 <body> 的 noscript 兜底。
 add_action('wp_body_open', static function (): void {
